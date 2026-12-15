@@ -139,9 +139,9 @@ export async function POST(request: Request) {
 
     if (action === "verify_otp") {
       const otp = typeof body.otp === "string" ? body.otp.replace(/\s+/g, "") : "";
-      if (!/^\d{6}$/.test(otp)) {
+      if (!/^\d{6,8}$/.test(otp)) {
         return NextResponse.json(
-          { error: "Please enter the 6-digit OTP code from your email." },
+          { error: "Please enter the OTP code from your email (6–8 digits)." },
           { status: 400 }
         );
       }
@@ -161,15 +161,18 @@ export async function POST(request: Request) {
           type: "email",
         });
 
-        // First-time sign-in for a newly created user may use a "signup" token
+        // Fallback for magiclink or first-time signup tokens
         if (verifyResult.error || !verifyResult.data.user) {
-          const signupResult = await supabase.auth.verifyOtp({
-            email,
-            token: otp,
-            type: "signup",
-          });
-          if (!signupResult.error && signupResult.data.user) {
-            verifyResult = signupResult;
+          for (const fallbackType of ["magiclink", "signup"] as const) {
+            const alt = await supabase.auth.verifyOtp({
+              email,
+              token: otp,
+              type: fallbackType,
+            });
+            if (!alt.error && alt.data.user) {
+              verifyResult = alt;
+              break;
+            }
           }
         }
 
