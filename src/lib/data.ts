@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   createAdminSupabaseClient,
   isSupabaseAdminConfigured,
@@ -344,15 +345,13 @@ export async function getOrderByNumber(
   const supabase = await getReadClient();
   if (!supabase) return demoStore.getOrderByNumber(orderNumber);
 
-  const { data, error } = await supabase
-    .from("orders")
-    .select("*, items:order_items(*)")
-    .ilike("order_number", orderNumber.trim())
-    .maybeSingle();
+  const { data, error } = await supabase.rpc("get_order_by_number", {
+    p_order_number: orderNumber.trim(),
+  });
 
   if (error) {
     console.error("Supabase getOrderByNumber error:", error);
-    return demoStore.getOrderByNumber(orderNumber);
+    return null;
   }
   return (data as Order | null) ?? null;
 }
@@ -419,7 +418,7 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
       ? 0
       : baseDelivery;
 
-  const paymentStatus =
+  const paymentStatus: Order["payment_status"] =
     input.payment_method === "cod"
       ? "unpaid"
       : input.payment_trx_id?.trim()
@@ -427,44 +426,73 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
         : "unpaid";
 
   const orderNumber = generateOrderNumber();
+  const orderId = crypto.randomUUID();
+  const now = new Date().toISOString();
 
-  const { data: orderData, error: orderErr } = await supabase
+  const orderRow = {
+    id: orderId,
+    order_number: orderNumber,
+    customer_name: input.customer_name.trim(),
+    customer_phone: input.customer_phone.trim(),
+    customer_email: input.customer_email?.trim() || null,
+    shipping_address: input.shipping_address.trim(),
+    district: input.district.trim() || "Dhaka",
+    delivery_zone: input.delivery_zone,
+    payment_method: input.payment_method,
+    payment_trx_id: input.payment_trx_id?.trim() || null,
+    payment_status: paymentStatus,
+    status: "pending" as const,
+    subtotal,
+    delivery_charge: deliveryCharge,
+    discount_amount: 0,
+    total: subtotal + deliveryCharge,
+    notes: input.notes?.trim() || null,
+    admin_notes: null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const { error: orderErr } = await supabase
     .from("orders")
     .insert({
-      order_number: orderNumber,
-      customer_name: input.customer_name.trim(),
-      customer_phone: input.customer_phone.trim(),
-      customer_email: input.customer_email?.trim() || null,
-      shipping_address: input.shipping_address.trim(),
-      district: input.district.trim() || "Dhaka",
-      delivery_zone: input.delivery_zone,
-      payment_method: input.payment_method,
-      payment_trx_id: input.payment_trx_id?.trim() || null,
-      payment_status: paymentStatus,
-      status: "pending",
-      subtotal,
-      delivery_charge: deliveryCharge,
-      discount_amount: 0,
-      total: subtotal + deliveryCharge,
-      notes: input.notes?.trim() || null,
-    })
-    .select("*")
-    .single();
+      id: orderRow.id,
+      order_number: orderRow.order_number,
+      customer_name: orderRow.customer_name,
+      customer_phone: orderRow.customer_phone,
+      customer_email: orderRow.customer_email,
+      shipping_address: orderRow.shipping_address,
+      district: orderRow.district,
+      delivery_zone: orderRow.delivery_zone,
+      payment_method: orderRow.payment_method,
+      payment_trx_id: orderRow.payment_trx_id,
+      payment_status: orderRow.payment_status,
+      status: orderRow.status,
+      subtotal: orderRow.subtotal,
+      delivery_charge: orderRow.delivery_charge,
+      discount_amount: orderRow.discount_amount,
+      total: orderRow.total,
+      notes: orderRow.notes,
+    });
 
-  if (orderErr || !orderData) {
-    throw new Error(orderErr?.message || "Failed to create order");
+  if (orderErr) {
+    throw new Error(orderErr.message || "Failed to create order");
   }
 
-  const { data: insertedItems, error: itemsErr } = await supabase
+  const orderItemRows = itemRows.map((row) => ({
+    id: crypto.randomUUID(),
+    order_id: orderId,
+    ...row,
+  }));
+
+  const { error: itemsErr } = await supabase
     .from("order_items")
-    .insert(itemRows.map((row) => ({ ...row, order_id: orderData.id })))
-    .select("*");
+    .insert(orderItemRows);
 
   if (itemsErr) {
     throw new Error(itemsErr.message);
   }
 
-  // Best-effort stock decrement
+  // Best-effort stock decrement (works when service role or authenticated admin)
   for (const row of itemRows) {
     const product = productMap.get(row.product_id);
     if (product) {
@@ -478,8 +506,8 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
   }
 
   return {
-    ...(orderData as Order),
-    items: (insertedItems as Order["items"]) ?? [],
+    ...orderRow,
+    items: orderItemRows,
   };
 }
 
