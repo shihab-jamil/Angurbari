@@ -24,7 +24,7 @@ export function getAllowedAdminEmails(): string[] {
   const raw =
     process.env.ADMIN_EMAILS ||
     process.env.ADMIN_EMAIL ||
-    "shihab9720@gmail.com";
+    "shihab9720@gmail.com,labibjamil2003@gmail.com";
 
   return raw
     .split(",")
