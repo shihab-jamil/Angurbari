@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { createClient } from "@supabase/supabase-js";
 import {
   ADMIN_COOKIE_NAME,
   ADMIN_OTP_COOKIE_NAME,
@@ -54,15 +55,22 @@ export async function POST(request: Request) {
 
     if (action === "request_otp") {
       if (authProvider === "supabase") {
-        const supabase = await createServerSupabaseClient();
-        if (!supabase) {
-          return NextResponse.json(
-            { error: "Supabase Auth is not available." },
-            { status: 500 }
-          );
-        }
+        // Use implicit flow without PKCE so Supabase GoTrue issues a standard
+        // 6-digit email OTP verifiable via verifyOtp (PKCE prefixes tokens and
+        // causes verifyOtp to fail with otp_expired).
+        const otpClient = createClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+          {
+            auth: {
+              flowType: "implicit",
+              persistSession: false,
+              autoRefreshToken: false,
+            },
+          }
+        );
 
-        const { error } = await supabase.auth.signInWithOtp({
+        const { error } = await otpClient.auth.signInWithOtp({
           email,
           options: {
             shouldCreateUser: true,
@@ -147,22 +155,37 @@ export async function POST(request: Request) {
           );
         }
 
-        const { data, error } = await supabase.auth.verifyOtp({
+        let verifyResult = await supabase.auth.verifyOtp({
           email,
           token: otp,
           type: "email",
         });
 
-        if (error || !data.user) {
+        // First-time sign-in for a newly created user may use a "signup" token
+        if (verifyResult.error || !verifyResult.data.user) {
+          const signupResult = await supabase.auth.verifyOtp({
+            email,
+            token: otp,
+            type: "signup",
+          });
+          if (!signupResult.error && signupResult.data.user) {
+            verifyResult = signupResult;
+          }
+        }
+
+        if (verifyResult.error || !verifyResult.data.user) {
           return NextResponse.json(
-            { error: error?.message || "Invalid or expired OTP code." },
+            {
+              error:
+                verifyResult.error?.message || "Invalid or expired OTP code.",
+            },
             { status: 401 }
           );
         }
 
         return NextResponse.json({
           ok: true,
-          email: data.user.email,
+          email: verifyResult.data.user.email,
           authProvider: "supabase",
         });
       }
