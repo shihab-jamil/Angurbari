@@ -45,7 +45,7 @@ export async function POST(request: Request) {
 
     if (!isAllowedAdminEmail(email)) {
       return NextResponse.json(
-        { error: "This email is not authorized for admin access." },
+        { error: "You are not authorized." },
         { status: 403 }
       );
     }
